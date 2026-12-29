@@ -1,0 +1,77 @@
+import argparse
+import csv
+import json
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+
+GEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+
+
+def get_json(url, params):
+    full_url = url + "?" + urllib.parse.urlencode(params)
+    request = urllib.request.Request(full_url, headers={"User-Agent": "weather collector"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def find_city(name):
+    data = get_json(GEO_URL, {"name": name, "count": 1, "language": "en", "format": "json"})
+    place = data["results"][0]
+    return place
+
+
+def get_forecast(place, days):
+    params = {
+        "latitude": place["latitude"],
+        "longitude": place["longitude"],
+        "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max",
+        "timezone": "auto",
+        "forecast_days": days,
+    }
+    return get_json(FORECAST_URL, params)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Collect daily weather forecast for a list of cities")
+    parser.add_argument("--cities", default="cities.txt", help="text file with one city name per line")
+    parser.add_argument("--output", default="weather.csv", help="csv file to save")
+    parser.add_argument("--days", type=int, default=7, help="forecast days to collect")
+    args = parser.parse_args()
+
+    with open(args.cities, encoding="utf-8") as f:
+        cities = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
+
+    rows = []
+    for city in cities:
+        place = find_city(city)
+        forecast = get_forecast(place, args.days)
+        daily = forecast["daily"]
+        for i, date in enumerate(daily["time"]):
+            rows.append({
+                "city": place["name"],
+                "country": place.get("country", ""),
+                "date": date,
+                "temp_max_c": daily["temperature_2m_max"][i],
+                "temp_min_c": daily["temperature_2m_min"][i],
+                "rain_mm": daily["precipitation_sum"][i],
+                "wind_kmh": daily["wind_speed_10m_max"][i],
+            })
+        print(f"{place['name']}: {len(daily['time'])} days")
+        time.sleep(0.5)
+
+    fields = ["city", "country", "date", "temp_max_c", "temp_min_c", "rain_mm", "wind_kmh"]
+    with open(args.output, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    print(f"saved {len(rows)} rows to {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
