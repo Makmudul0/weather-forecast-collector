@@ -13,15 +13,24 @@ FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 
 def get_json(url, params):
     full_url = url + "?" + urllib.parse.urlencode(params)
-    request = urllib.request.Request(full_url, headers={"User-Agent": "weather collector"})
-    with urllib.request.urlopen(request, timeout=20) as response:
-        return json.loads(response.read().decode("utf-8"))
+    last_error = None
+    for attempt in range(3):
+        try:
+            request = urllib.request.Request(full_url, headers={"User-Agent": "weather collector"})
+            with urllib.request.urlopen(request, timeout=20) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except Exception as error:
+            last_error = error
+            time.sleep(2 * (attempt + 1))
+    raise last_error
 
 
 def find_city(name):
     data = get_json(GEO_URL, {"name": name, "count": 1, "language": "en", "format": "json"})
-    place = data["results"][0]
-    return place
+    results = data.get("results") or []
+    if not results:
+        return None
+    return results[0]
 
 
 def get_forecast(place, days):
@@ -45,10 +54,30 @@ def main():
     with open(args.cities, encoding="utf-8") as f:
         cities = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
 
+    if args.days < 1 or args.days > 16:
+        print("days must be between 1 and 16")
+        return 2
+
     rows = []
+    seen = set()
     for city in cities:
-        place = find_city(city)
-        forecast = get_forecast(place, args.days)
+        key = city.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            place = find_city(city)
+        except Exception as error:
+            print(f"skip {city}: {error}")
+            continue
+        if place is None:
+            print(f"skip {city}: city not found")
+            continue
+        try:
+            forecast = get_forecast(place, args.days)
+        except Exception as error:
+            print(f"skip {city}: {error}")
+            continue
         daily = forecast["daily"]
         for i, date in enumerate(daily["time"]):
             rows.append({
@@ -57,11 +86,15 @@ def main():
                 "date": date,
                 "temp_max_c": daily["temperature_2m_max"][i],
                 "temp_min_c": daily["temperature_2m_min"][i],
-                "rain_mm": daily["precipitation_sum"][i],
-                "wind_kmh": daily["wind_speed_10m_max"][i],
+                "rain_mm": daily["precipitation_sum"][i] if daily["precipitation_sum"][i] is not None else "",
+                "wind_kmh": daily["wind_speed_10m_max"][i] if daily["wind_speed_10m_max"][i] is not None else "",
             })
         print(f"{place['name']}: {len(daily['time'])} days")
         time.sleep(0.5)
+
+    if not rows:
+        print("no rows collected")
+        return 1
 
     fields = ["city", "country", "date", "temp_max_c", "temp_min_c", "rain_mm", "wind_kmh"]
     with open(args.output, "w", newline="", encoding="utf-8") as f:
